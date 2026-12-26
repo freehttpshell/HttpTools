@@ -1,0 +1,20 @@
+/.venv/
+.idea
+# 测试跑出来的临时库，不该进仓库
+/.*_run.db
+/.fn.db
+/.sh.db
+__pycache__/
+*.pyc
+
+# pyside6-deploy 产物与 Nuitka 中间文件
+# deployment/ = Nuitka 构建目录，release/HttpTools.dist = 最终可分发目录
+/deployment/
+/release/
+*.dist/
+*.build/
+*.onefile-build/
+/_shots/
+
+# 官网安装包（本地打包产物，不进仓库）
+/site/downloads/*.zip
