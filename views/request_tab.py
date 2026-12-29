@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from models import repo
-from utils.http_client import send_request
+from utils.http_client import apply_environment_url, send_request
 from utils.icon_util import get_icon
 from utils.method_color import apply_method_item_colors, method_color_style
 from views.form_table import FormTable
@@ -177,6 +177,12 @@ class RequestTab(QWidget):
         # Params -> URL 是同步更新；URL -> Params 只在粘贴/结束编辑时合并，
         # 避免用户每敲一个字符就把半截 URL 重排进表格。
         self._syncing_url = False
+        # 本次发送的环境拼接说明，展示在状态栏里，避免「看不出环境是否生效」
+        self._env_note = ""
+        self._env_error = ""
+        # 本次发送拼好后的地址，失败时一并展示，避免「拼接后 DNS 失败」
+        # 被误认为「没拼接」
+        self._effective_url = ""
 
         self._build_ui()
         self._connect()
@@ -666,6 +672,11 @@ class RequestTab(QWidget):
                                    "", parts.fragment))
         except ValueError:
             base_url = raw
+        # 只写了 query（如 ?a=123）时，剥掉 query 后基础地址是空串。
+        # 保留原始相对地址，避免被当成「没填 URL」直接拦下；实际发送
+        # 时 query 已并入 Params，基础地址由当前环境提供（见 on_send）。
+        if not base_url and raw:
+            base_url = raw
         body_type, body_content = self._collect_body()
         return {
             "name": self.display_name(),
@@ -959,19 +970,77 @@ class RequestTab(QWidget):
             gh, gc = [], []
         return gh, gc
 
+    def _active_environment(self):
+        """取当前选中环境的默认地址和 Header，没选则返回 None。
+
+        每次发送现取：用户在环境管理窗口改了地址或 Header，下一次发送
+        就按新值走，不缓存。读取失败会把原因记到 ``self._env_error``，
+        由发送时明确提示，而不是静默当成「没选环境」。
+        """
+        from utils.config_util import AppConfig
+        self._env_error = ""
+        try:
+            pk = AppConfig.get("active_environment_id") or 0
+            if not pk:
+                return None
+            env = repo.get_environment(pk)
+            if not env:
+                return None
+            return {
+                "name": env["name"],
+                "base_url": env["base_url"],
+                "headers": repo.environment_headers_as_pairs(pk),
+            }
+        except Exception as exc:
+            self._env_error = "%s: %s" % (type(exc).__name__, exc)
+            return None
+
+    def _describe_env_apply(self, env, raw_url, effective_url):
+        """给状态栏一句明确说明：环境地址到底拼没拼、为什么。"""
+        if self._env_error:
+            return "读取当前环境失败（未拼接）：%s" % self._env_error
+        if not env:
+            return ""
+        name = env.get("name") or "当前环境"
+        base = (env.get("base_url") or "").strip()
+        if not base:
+            return "环境「%s」未配置默认请求地址，未拼接" % name
+        if effective_url != (raw_url or "").strip():
+            return "已按环境「%s」拼接地址：%s" % (name, effective_url)
+        return ("完整 http(s) 地址，未拼接环境「%s」地址（已融合环境 Header）"
+                % name)
+
     def on_send(self):
         if self._thread is not None:
             self.on_cancel()
             return
 
+        self._env_note = ""
+        self._effective_url = ""
         fields = self.collect_fields()
         # 请求在后台飞行时用户还能继续编辑；历史必须记「发出去的那份」，
         # 不能在回调里再次 collect_fields()
         self._sent_fields = fields
-        if not fields["url"]:
-            self.status_message.emit("URL 为空，无法发送")
-            self.resp_headers.show_error("URL 为空，请先填写请求地址再发送。")
-            self.resp_body_view.show_error("URL 为空，请先填写请求地址再发送。")
+        # 全局 Header / Cookie：开关关着就不带（数据本身保留在库里，
+        # 用户只是暂时不想用）。优先级由发送层统一处理：
+        # 请求 Header > 请求 Cookie > 全局 Header > 全局 Cookie
+        gh, gc = self._global_config()
+        env = self._active_environment()
+        env_base_url = env["base_url"] if env else ""
+        env_headers = env["headers"] if env else []
+
+        # 只写了 query（如 ?a=123）时基础地址为空：query 已在 Params 里，
+        # 发送时传空基础地址，由环境默认地址充当基础地址，避免 query 拼两遍
+        query_only = fields["url"].startswith("?")
+        send_url = "" if query_only else fields["url"]
+        if not fields["url"] or (query_only and not env_base_url.strip()):
+            if fields["url"]:
+                msg = "只写了查询参数，请填写请求地址或选择带默认地址的环境。"
+            else:
+                msg = "URL 为空，请先填写请求地址再发送。"
+            self.status_message.emit(msg.rstrip("。"))
+            self.resp_headers.show_error(msg)
+            self.resp_body_view.show_error(msg)
             self._clear_sent_details()
             return
 
@@ -995,14 +1064,16 @@ class RequestTab(QWidget):
         elif body_type == "urlencode":
             form_rows = self.urlencode_table.rows_for_send()
 
-        # 全局 Header / Cookie：开关关着就不带（数据本身保留在库里，
-        # 用户只是暂时不想用）。优先级由发送层统一处理：
-        # 请求 Header > 请求 Cookie > 全局 Header > 全局 Cookie
-        gh, gc = self._global_config()
+        effective_url = apply_environment_url(fields["url"], env_base_url)
+        self._effective_url = effective_url
+        self._env_note = self._describe_env_apply(
+            env, fields["url"], effective_url)
+        if self._env_note:
+            self.status_message.emit(self._env_note)
 
         kwargs = {
             "method": fields["method"],
-            "url": fields["url"],
+            "url": send_url,
             "params": params,
             "headers": headers,
             "body_type": body_type,
@@ -1017,15 +1088,17 @@ class RequestTab(QWidget):
             "verify_ssl": fields["verify_ssl"],
             "global_headers": gh,
             "global_cookies": gc,
+            "env_base_url": env_base_url,
+            "env_headers": env_headers,
         }
 
         self._cancel_flag = {"cancel": False}
         self.send_btn.setText("停止")
         self.send_btn.setIcon(get_icon("stop", 14))
-        self.resp_headers.show_pending(fields["method"], fields["url"])
+        self.resp_headers.show_pending(fields["method"], effective_url)
         # 发送过程不切页签：用户停在哪一页就一直待在哪一页，
         # 「请求中…」的反馈由各页自己给（Body 页显示占位文字）。
-        self.resp_body_view.show_pending(fields["method"], fields["url"])
+        self.resp_body_view.show_pending(fields["method"], effective_url)
 
         self._thread = QThread(self)
         self._worker = SendWorker(kwargs, self._cancel_flag)
@@ -1052,6 +1125,7 @@ class RequestTab(QWidget):
                 abort()
             except Exception:
                 pass
+        self._env_note = ""
         self.status_message.emit("已停止请求")
         # 按钮立刻复位，不必等工作线程回传 done（关闭连接可能要一点时间）
         self.send_btn.setText("发送")
@@ -1082,11 +1156,20 @@ class RequestTab(QWidget):
 
         if result.error:
             # 连接失败/取消不记历史：那次请求没收到回音。
-            self.resp_body_view.show_error(result.error)
+            # 把实际请求地址一并显示出来：环境地址与请求地址直连后可能
+            # 拼成非法主机名（如 https://host + a=123 -> https://hosta=123），
+            # 只报 DNS 错误的话看不出环境到底拼没拼。
+            actual_url = (getattr(result, "request_url", "")
+                          or self._effective_url)
+            err_text = result.error
+            if actual_url:
+                err_text = "%s\n实际请求地址：%s" % (err_text, actual_url)
+            self.resp_body_view.show_error(err_text)
             # 状态 / 耗时 / 响应头全部收进「响应头」页，一起清干净
-            self.resp_headers.show_error(result.error)
+            self.resp_headers.show_error(err_text)
             self._clear_sent_details()
-            self.status_message.emit(result.error)
+            self.status_message.emit(result.error + (
+                "（%s）" % self._env_note if self._env_note else ""))
             return
 
         # 拿到响应（无论状态码）才算发送过一次；
@@ -1107,8 +1190,10 @@ class RequestTab(QWidget):
         if self.request_id:
             repo.record_run_result(self.request_id, result.status, result.elapsed)
         self.status_message.emit(
-            "%s %s -> %d (%d ms)" % (result.status, result.reason or "",
-                                     result.status, result.elapsed))
+            "%s %s -> %d (%d ms)%s" % (
+                result.status, result.reason or "", result.status,
+                result.elapsed,
+                (" · " + self._env_note) if self._env_note else ""))
 
     def _teardown_thread(self, graceful=True):
         """收掉发送线程。

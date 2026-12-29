@@ -5,7 +5,7 @@
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow,
+    QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow,
     QMenu, QMessageBox, QSplitter, QSizePolicy, QStatusBar,
     QSystemTrayIcon, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self._history_dialog = None
         # 全局配置窗口：同样只开一个，重复点只是叫到前面
         self._global_windows = {}
+        self._env_window = None
         self._build_ui()
         self._connect()
         self._setup_actions()
@@ -192,6 +193,18 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.toolbar.addWidget(spacer)
+        # 环境下拉框：紧贴右侧「N 个请求 · N 个目录」的左边。
+        # 默认「选择环境」，底部「管理环境...」是操作项、不可被选中。
+        self.env_combo = QComboBox(self.toolbar)
+        self.env_combo.setObjectName("envCombo")
+        self.env_combo.setMinimumWidth(152)
+        self.env_combo.setToolTip("选择环境")
+        self.env_combo.activated.connect(self._on_env_activated)
+        # 操作项去掉 ItemIsSelectable 后不会改变 currentIndex，也不会发
+        # activated；但 QListView.clicked 仍会发出，用它触发打开管理窗口。
+        self.env_combo.view().clicked.connect(self._on_env_popup_clicked)
+        self.toolbar.addWidget(self.env_combo)
+        self._refresh_env_combo()
         self.count_label = QLabel("")
         self.toolbar.addWidget(self.count_label)
 
@@ -777,6 +790,99 @@ class MainWindow(QMainWindow):
         self._global_windows[kind] = win
         win.show()
 
+    # ------------------------------------------------------------ 环境管理
+
+    _ENV_MANAGE = "__manage__"
+
+    def _refresh_env_combo(self):
+        """重建环境下拉框，保留当前选中的环境。"""
+        from utils.config_util import AppConfig
+        envs = repo.list_environments()
+        active = AppConfig.get("active_environment_id") or 0
+        if active and not any(e["pk"] == active for e in envs):
+            active = 0
+            AppConfig.set("active_environment_id", 0)
+        combo = self.env_combo
+        env_icon = get_icon("folder", 14)
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem(env_icon, "选择环境", 0)
+            combo.insertSeparator(combo.count())
+            for env in envs:
+                idx = combo.count()
+                combo.addItem(env_icon, env["name"], env["pk"])
+                combo.setItemData(
+                    idx,
+                    "%s（%s）" % (env["name"], env["base_url"] or "未配置默认地址"),
+                    Qt.ItemDataRole.ToolTipRole)
+            combo.insertSeparator(combo.count())
+            combo.addItem(get_icon("settings", 14), "管理环境...",
+                          self._ENV_MANAGE)
+            # 「管理环境...」只是命令入口：去掉可选中标志，点击后
+            # currentIndex / 显示文字都不会变，也不会被当成激活的环境。
+            manage_idx = combo.count() - 1
+            item = combo.model().item(manage_idx)
+            if item is not None:
+                item.setFlags(item.flags()
+                              & ~Qt.ItemFlag.ItemIsSelectable)
+            idx = combo.findData(active, Qt.ItemDataRole.UserRole)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
+
+    def _on_env_popup_clicked(self, index):
+        """下拉列表点击：操作项只执行命令，不改变 combo 选中值。"""
+        row = index.row() if hasattr(index, "row") else index
+        data = self.env_combo.itemData(row, Qt.ItemDataRole.UserRole)
+        if data == self._ENV_MANAGE:
+            self.env_combo.hidePopup()
+            self.open_environment_manager()
+
+    def _on_env_activated(self, index):
+        data = self.env_combo.itemData(index, Qt.ItemDataRole.UserRole)
+        if data == self._ENV_MANAGE:
+            # 兜底：万一经由键盘等途径触发，也只打开窗口、恢复显示
+            self.open_environment_manager()
+            self._refresh_env_combo()
+            return
+        if data is None:
+            return
+        from utils.config_util import AppConfig
+        env_id = int(data or 0)
+        AppConfig.set("active_environment_id", env_id)
+        self._refresh_env_combo()
+        env = repo.get_environment(env_id)
+        if env:
+            hint = "已切换环境：%s（默认地址：%s）" % (
+                env["name"], env["base_url"] or "未配置")
+        else:
+            hint = "不使用环境"
+        self.statusBar().showMessage(hint)
+
+    def open_environment_manager(self, select_id=None):
+        """打开环境管理窗口（非模态，重复点击只叫到前面）。"""
+        from views.environment_manager_window import EnvironmentManagerWindow
+        win = self._env_window
+        if win is not None:
+            try:
+                if select_id is not None:
+                    win._load_list(select_id=select_id)
+                if win.isVisible():
+                    win.raise_()
+                    win.activateWindow()
+                else:
+                    win.show()
+                return
+            except RuntimeError:
+                self._env_window = None
+        win = EnvironmentManagerWindow(self)
+        self._env_window = win
+        win.environments_changed.connect(self._refresh_env_combo)
+        if select_id is not None:
+            win._load_list(select_id=select_id)
+        win.show()
+
     def open_tool(self, kind):
         """打开工具窗口。同一个工具只开一个，重复点只是把它叫到前面。
 
@@ -910,6 +1016,14 @@ class MainWindow(QMainWindow):
                 win.deleteLater()
             except RuntimeError:
                 pass
+        # 环境管理窗口同样是独立顶层窗口
+        env_win, self._env_window = self._env_window, None
+        if env_win is not None:
+            try:
+                env_win.close()
+                env_win.deleteLater()
+            except RuntimeError:
+                pass
 
     def _connect(self):
         self.sidebar.open_request.connect(self.open_request)
@@ -982,6 +1096,42 @@ class MainWindow(QMainWindow):
                 background:#D3DAE5; width:1px; margin:4px 4px;
             }
             QToolBar::separator:hover { background:#5B8DEF; }
+            /* 右侧环境下拉框：颜色全部取自 theme._PALETTE，切主题时自动换色 */
+            QToolBar QComboBox#envCombo {
+                background:#FFFFFF; color:#1F2430;
+                border:1px solid #D8DEE7; border-radius:6px;
+                padding:4px 8px; min-width:152px;
+            }
+            QToolBar QComboBox#envCombo:hover {
+                background:#F5F7FA; border-color:#C3CEDD;
+            }
+            QToolBar QComboBox#envCombo:focus { border-color:#5B8DEF; }
+            QToolBar QComboBox#envCombo::drop-down {
+                border:none; width:24px;
+            }
+            QToolBar QComboBox#envCombo::down-arrow {
+                image:none; width:0px; height:0px;
+                border-left:5px solid transparent;
+                border-right:5px solid transparent;
+                border-top:6px solid #5A6478;
+                margin-right:8px;
+            }
+            QToolBar QComboBox#envCombo QAbstractItemView {
+                background:#FFFFFF; color:#1F2430;
+                border:1px solid #D8DEE7; border-radius:6px;
+                padding:5px 4px; outline:0;
+                selection-background-color:#D6E4FF; selection-color:#1F2430;
+            }
+            QToolBar QComboBox#envCombo QAbstractItemView::item {
+                min-height:28px; padding:4px 8px;
+                margin:1px 4px; border-radius:4px;
+            }
+            QToolBar QComboBox#envCombo QAbstractItemView::item:hover {
+                background:#EDF1F8;
+            }
+            QToolBar QComboBox#envCombo QAbstractItemView::item:selected {
+                background:#D6E4FF; color:#1F2430;
+            }
             /* 「工具」下拉的小箭头是 Qt 自动画的，没有开关能关，只能用
                样式表抹掉。留着的话按钮右边多一个三角，跟旁边纯图标的
                按钮一比宽度就显出不对齐。 */
@@ -1624,6 +1774,7 @@ class MainWindow(QMainWindow):
         self._update_count()
         self._update_empty()
         self._update_actions()
+        self._refresh_env_combo()
         self.statusBar().showMessage("已刷新")
 
     def _set_all_expanded(self, state):

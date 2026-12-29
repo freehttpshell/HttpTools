@@ -72,6 +72,27 @@ SCHEMA = [
         UpdateTime TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS idx_global_kind ON http_global_config(Kind, Seq)",
+    # 环境管理：每个环境有一个默认请求地址（BaseUrl）和一组 Header。
+    # 环境切换只改 AppConfig 的 active_environment_id，不改动请求本身。
+    """CREATE TABLE IF NOT EXISTS http_environment(
+        PkId       INTEGER PRIMARY KEY AUTOINCREMENT,
+        Name       TEXT    NOT NULL UNIQUE,
+        BaseUrl    TEXT    NOT NULL DEFAULT '',
+        Seq        INTEGER NOT NULL DEFAULT 0,
+        CreateTime TEXT,
+        UpdateTime TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS http_environment_header(
+        PkId       INTEGER PRIMARY KEY AUTOINCREMENT,
+        EnvId      INTEGER NOT NULL,
+        Name       TEXT    NOT NULL,
+        Value      TEXT    NOT NULL DEFAULT '',
+        Desc       TEXT    NOT NULL DEFAULT '',
+        Seq        INTEGER NOT NULL DEFAULT 0,
+        CreateTime TEXT,
+        UpdateTime TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_env_header_env ON http_environment_header(EnvId, Seq)",
     # 发送历史：每次请求回来都记一条快照（collect_fields 的 JSON）。
     # ⚠️ **快照存成 JSON 而不是拆列**：历史记录只写不改、整存整取，
     # 拆列没有意义；字段以后变了也不用动表结构。
@@ -130,6 +151,8 @@ def ensure_schema():
                    "TEXT NOT NULL DEFAULT ''")
     # 全局配置的「说明」（备注）列也是后加的，老库补上
     _ensure_column(db, "http_global_config", "Desc",
+                   "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(db, "http_environment_header", "Desc",
                    "TEXT NOT NULL DEFAULT ''")
     _ensure_root_folder(db)
     return db
@@ -682,6 +705,125 @@ def update_global_item(pk, name=None, value=None, enabled=None, desc=None):
 def delete_global_item(pk):
     db = SQLiteDB()
     db.execute("DELETE FROM http_global_config WHERE PkId=?", (pk,))
+    db.commit()
+
+
+# ---------------------------------------------------------------- 环境管理
+
+def _env_row(row):
+    """环境库行 -> {pk, name, base_url}。"""
+    if not row:
+        return None
+    return {
+        "pk": row.get("PkId"),
+        "name": row.get("Name") or "",
+        "base_url": row.get("BaseUrl") or "",
+    }
+
+
+def list_environments():
+    """全部环境，按创建顺序。"""
+    return [_env_row(r) for r in
+            _rows("SELECT * FROM http_environment ORDER BY Seq ASC, PkId ASC")]
+
+
+def get_environment(pk):
+    """按 id 取环境；不存在返回 None。"""
+    if not pk:
+        return None
+    return _env_row(SQLiteDB().query_one(
+        "SELECT * FROM http_environment WHERE PkId=?", (pk,)))
+
+
+def add_environment(name, base_url=""):
+    """新建环境，返回新环境 id；重名返回 0（界面会提示改名）。"""
+    name = (name or "").strip()
+    if not name:
+        return 0
+    if SQLiteDB().query_one("SELECT PkId FROM http_environment WHERE Name=?",
+                            (name,)):
+        return 0
+    db = SQLiteDB()
+    row = db.query_one("SELECT MAX(Seq) AS m FROM http_environment")
+    seq = (row["m"] if row and row["m"] is not None else -1) + 1
+    now = dt()
+    db.execute(
+        "INSERT INTO http_environment(Name, BaseUrl, Seq, CreateTime, UpdateTime)"
+        " VALUES(?,?,?,?,?)", (name, base_url or "", seq, now, now))
+    db.commit()
+    return db.last_id
+
+
+def update_environment(pk, name=None, base_url=None):
+    """改环境名或默认请求地址；重名返回 False。"""
+    sets, args = [], []
+    if name is not None:
+        name = name.strip()
+        if not name:
+            return False
+        dup = SQLiteDB().query_one(
+            "SELECT PkId FROM http_environment WHERE Name=? AND PkId<>?",
+            (name, pk))
+        if dup:
+            return False
+        sets.append("Name=?")
+        args.append(name)
+    if base_url is not None:
+        sets.append("BaseUrl=?")
+        args.append(base_url or "")
+    if not sets:
+        return True
+    args += [dt(), pk]
+    db = SQLiteDB()
+    db.execute("UPDATE http_environment SET %s, UpdateTime=? WHERE PkId=?"
+               % ", ".join(sets), args)
+    db.commit()
+    return True
+
+
+def delete_environment(pk):
+    """删环境及其全部 Header。"""
+    db = SQLiteDB()
+    db.execute("DELETE FROM http_environment_header WHERE EnvId=?", (pk,))
+    db.execute("DELETE FROM http_environment WHERE PkId=?", (pk,))
+    db.commit()
+
+
+def list_environment_headers(pk):
+    """环境 Header 表格数据 [{key, value, desc}]，按 Seq 排序。"""
+    return [{"key": r.get("Name") or "", "value": r.get("Value") or "",
+             "desc": r.get("Desc") or "", "enabled": True}
+            for r in _rows(
+                "SELECT * FROM http_environment_header WHERE EnvId=?"
+                " ORDER BY Seq ASC, PkId ASC", (pk,))]
+
+
+def environment_headers_as_pairs(pk):
+    """发送层用的 [(name, value)]；环境里的 Header 全部启用。"""
+    out = []
+    for row in list_environment_headers(pk):
+        name = (row["key"] or "").strip()
+        if name:
+            out.append((name, row["value"]))
+    return out
+
+
+def save_environment_headers(pk, rows):
+    """整表覆盖保存环境 Header（结构与全局配置一致，忽略 enabled）。"""
+    db = SQLiteDB()
+    db.execute("DELETE FROM http_environment_header WHERE EnvId=?", (pk,))
+    now = dt()
+    for i, row in enumerate(rows or []):
+        if not isinstance(row, dict):
+            continue
+        name = (row.get("key") or "").strip()
+        if not name:
+            continue
+        db.execute(
+            "INSERT INTO http_environment_header(EnvId, Name, Value, Desc,"
+            " Seq, CreateTime, UpdateTime) VALUES(?,?,?,?,?,?,?)",
+            (pk, name, row.get("value") or "", row.get("desc") or "",
+             i, now, now))
     db.commit()
 
 

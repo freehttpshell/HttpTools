@@ -25,8 +25,8 @@ APP_TAGLINE = "轻量级HTTP接口调试与开发效率工具箱"
 
 # 联系方式：官网下面紧跟着列（第一项是官网，后面是问题反馈渠道）
 WEBSITE = "https://www.httptools.me"
-GITHUB = "https://github.com/freehttpshell/HttpTools"
-CONTACT_MAIL = "httptools@outlook.com"
+CONTACT_QQ = "905808521"
+CONTACT_MAIL = "905808521@qq.com"
 
 # 功能分组：(小标题, [(功能名, 一句话说明), ...])
 FEATURE_GROUPS = [
@@ -163,7 +163,7 @@ class AboutDialog(QDialog):
 
         contact_box = QVBoxLayout()
         contact_box.setSpacing(1)
-        contact_box.addWidget(self._info_label(f'GitHub地址：<a href="{GITHUB}">%s</a' % GITHUB))
+        contact_box.addWidget(self._info_label("问题反馈 QQ：%s" % CONTACT_QQ))
         contact_box.addWidget(self._info_label(
             '问题反馈邮箱：<a href="mailto:%s">%s</a>' % (CONTACT_MAIL, CONTACT_MAIL)))
         title_box.addLayout(contact_box)

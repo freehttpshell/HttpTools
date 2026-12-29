@@ -294,17 +294,40 @@ def _parse_cookie_header(value):
     return out
 
 
+def _has_http_scheme(url):
+    """URL 是否以 http:// 或 https:// 开头（忽略大小写）。"""
+    low = (url or "").strip().lower()
+    return low.startswith("http://") or low.startswith("https://")
+
+
+def apply_environment_url(url, base_url):
+    """把环境默认地址直接拼到相对请求地址前面。
+
+    只有当前请求**不是** http(s):// 开头时才拼；已经是完整地址则原样返回。
+    拼接就是字符串直连（``base + url``），不自动补斜杠、也不去斜杠：
+    用户怎么填就怎么拼，例如 ``http://host/api`` + ``/users`` →
+    ``http://host/api/users``；``http://host/api`` + ``users`` →
+    ``http://host/apiusers``。
+    """
+    url = (url or "").strip()
+    base = (base_url or "").strip()
+    if not base or not url or _has_http_scheme(url):
+        return url
+    return base + url
+
+
 def _merge_global_headers(req_headers, req_cookies, global_headers=None,
-                          global_cookies=None):
+                          global_cookies=None, env_headers=None):
     """把全局 Header / Cookie 并进请求的 Header，返回最终的 header 字典。
 
     **Cookie 是特殊的：所有来源的 cookie 融合成一条 `Cookie` 头。**
     其它 Header 各自独立，同名的按优先级覆盖，不融合。
 
     Cookie 优先级（高 → 低）：
-        **请求 Header 的 Cookie > 请求 Cookie > 全局 Header 的 Cookie > 全局 Cookie**
+        **请求 Header 的 Cookie > 请求 Cookie > 环境 Header 的 Cookie >
+        全局 Header 的 Cookie > 全局 Cookie**
     其它 Header 优先级（高 → 低）：
-        **请求 Header > 全局 Header**
+        **请求 Header > 环境 Header > 全局 Header**
 
     落地规则：
     - **普通 Header 按名字覆盖**（不区分大小写）：请求里写了同名头就以请求的为准，
@@ -360,12 +383,16 @@ def _merge_global_headers(req_headers, req_cookies, global_headers=None,
     req_pairs = list(req_headers.items())
     req_pairs, req_cookie_raws = _take_cookie_rows(req_pairs)
 
-    # ---- 全局 Header
+    # ---- 全局 / 环境 Header
     global_pairs = [(k, v) for k, v in (global_headers or [])]
     global_pairs, global_cookie_raws = _take_cookie_rows(global_pairs)
+    env_pairs = [(k, v) for k, v in (env_headers or [])]
+    env_pairs, env_cookie_raws = _take_cookie_rows(env_pairs)
 
-    # 全局 Header 打底
+    # 全局 Header 打底 → 环境 Header → 请求 Header（后者覆盖前者）
     for k, v in global_pairs:
+        _put(k, v)
+    for k, v in env_pairs:
         _put(k, v)
     # 请求 Header 覆盖同名（优先级最高）
     for k, v in req_pairs:
@@ -391,6 +418,10 @@ def _merge_global_headers(req_headers, req_cookies, global_headers=None,
         _put_cookie(k, v)
     # 2) 全局 Header 里的 Cookie 行（可能不止一行，按书写顺序覆盖）
     for raw in global_cookie_raws:
+        for k, v in _parse_cookie_header(raw):
+            _put_cookie(k, v)
+    # 2.5) 环境 Header 里的 Cookie 行（高于全局，低于请求）
+    for raw in env_cookie_raws:
         for k, v in _parse_cookie_header(raw):
             _put_cookie(k, v)
     # 3) 请求 Cookie 表
@@ -712,11 +743,13 @@ def send_request(method, url, params=None, headers=None, body_type="none",
                  body_text="", form_pairs=None, auth_type="none", auth_cfg=None,
                  timeout=0, follow_redirects=True, verify_ssl=False,
                  cancel_flag=None, cookies=None,
-                 global_headers=None, global_cookies=None):
+                 global_headers=None, global_cookies=None,
+                 env_base_url=None, env_headers=None):
     """同步发送一次 HTTP 请求，返回 HTTPResult。调用方应放到工作线程里。
 
     `global_headers` / `global_cookies` 是全局配置里的键值对列表
-    （可能为 None，表示没开全局功能）。合并优先级见
+    （可能为 None，表示没开全局功能）；`env_base_url` / `env_headers`
+    是当前选中环境的默认地址和 Header。合并优先级见
     `_merge_global_headers`。
     """
     result = HTTPResult()
@@ -734,6 +767,12 @@ def send_request(method, url, params=None, headers=None, body_type="none",
 
         method = (method or "GET").upper()
         url = (url or "").strip()
+        if url:
+            url = apply_environment_url(url, env_base_url)
+        elif (env_base_url or "").strip():
+            # 请求只写了 query（如 ?a=123）时基础地址为空：由环境默认地址
+            # 充当基础地址，query 在下面按 params 拼到 URL 后面
+            url = env_base_url.strip()
         if not url:
             result.error = "URL 不能为空"
             return result
@@ -763,10 +802,11 @@ def send_request(method, url, params=None, headers=None, body_type="none",
         for k, v in _normalize_pairs(headers):
             req_headers[k.strip()] = v
 
-        # 全局 Header / Cookie 并进来。
-        # 优先级：请求 Header > 请求 Cookie > 全局 Header > 全局 Cookie
+        # 环境 / 全局 Header 与请求 Header / Cookie 并进来。
+        # 优先级：请求 Header(Cookie) > 环境 Header > 全局 Header(Cookie)
         req_headers = _merge_global_headers(
-            req_headers, cookies, global_headers, global_cookies)
+            req_headers, cookies, global_headers, global_cookies,
+            env_headers=env_headers)
 
         auth_headers, url = _apply_auth(url, auth_type, auth_cfg)
         for k, v in auth_headers.items():

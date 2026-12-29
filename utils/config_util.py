@@ -36,6 +36,8 @@ DEFAULTS = {
     # 但**已维护的数据保留** —— 用户只是暂时不想用，不是要删掉。
     "global_header_enabled": False,
     "global_cookie_enabled": False,
+    # 当前选中的环境 id（0 = 选择环境 / 不使用环境）
+    "active_environment_id": 0,
     # 请求方法的字体颜色，只覆盖这里写了的方法，其余走
     # utils/method_color.py 的 METHOD_COLORS 默认值
     "method_colors": {},
