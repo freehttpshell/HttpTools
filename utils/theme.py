@@ -162,6 +162,8 @@ _SOLID = {
     # 树/列表里「被选中那一行」的文字色：与左侧树的 QSS
     # `color:#1F2430` 同步（选中底 #D6E4FF，2026-12 与目录选择弹窗统一）。
     "item_text_selected": ("#1F2430", "#E6E9EF", "#E2E6ED"),
+    # 参数表格里「未勾选（停用）」行的文字色，与 _PALETTE 的禁用文字同色
+    "disabled_text": ("#B4BCC8", "#5A6472", "#525B67"),
     # 文件对比：左侧差异（删除/修改）、右侧差异（新增/修改）、占位行、
     # 当前导航块，以及行号栏前的 3px 色条。
     "diff_left_bg":     ("#FFEBE9", "#3D2528", "#2E1D20"),
@@ -382,7 +384,23 @@ def apply(app, mode, widgets=None, include_covered=False):
     # 系统标题栏由 DWM 画，QSS 刷不到，单独走一趟（调用很便宜，
     # 而且必须对**所有**顶层窗口刷：工具窗口、对话框各有自己的标题栏）
     _style_titlebars(app)
+    # QSS 管不到的 item 前景色（如参数表里未勾选行的灰字），
+    # 让注册方按当前主题重新刷一遍
+    for fn in list(_REAPPLY_HOOKS):
+        try:
+            fn()
+        except Exception:
+            pass
     return _resolved
+
+
+_REAPPLY_HOOKS = []
+
+
+def add_reapply_hook(fn):
+    """注册主题切换后的额外刷新回调（幂等）。"""
+    if fn not in _REAPPLY_HOOKS:
+        _REAPPLY_HOOKS.append(fn)
 
 
 def _style_titlebar_one(win):

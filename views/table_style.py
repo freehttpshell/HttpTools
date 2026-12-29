@@ -34,6 +34,8 @@
    「这里可以点开」提示，所以它用默认箭头（`FastCombo(hide_arrow=False)`）。
 """
 
+import weakref
+
 from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -240,6 +242,37 @@ def paint_row_lines(table, painter):
     painter.restore()
 
 
+def disabled_text_color():
+    """未勾选（停用）行的文字色，随主题变化。"""
+    return theme.color("disabled_text")
+
+
+def apply_row_enabled_color(table, row, enabled):
+    """按启用状态设置/恢复一行的文字颜色。
+
+    勾选时**清除** ForegroundRole（而不是写死黑色），让默认配色/QSS
+    继续生效，浅色下是黑字、深色下是浅字；取消勾选时整行文字变灰，
+    一眼就能区分哪些行不发送。
+    """
+    for col in range(table.columnCount()):
+        item = table.item(row, col)
+        if item is None:
+            continue
+        if enabled:
+            item.setData(Qt.ForegroundRole, None)
+        else:
+            item.setForeground(disabled_text_color())
+
+
+def refresh_enabled_row_colors(table):
+    """整表重刷启用/停用行的字色（勾选状态由宿主表格提供）。"""
+    check = getattr(table, "_row_enabled_check", None)
+    if check is None:
+        return
+    for row in range(table.rowCount()):
+        apply_row_enabled_color(table, row, bool(check(row)))
+
+
 class ParamTable(QTableWidget):
     """会自绘行分隔线和悬停轮廓的表格。
 
@@ -250,9 +283,22 @@ class ParamTable(QTableWidget):
     在 `paintEvent` 里接着控件自己的 painter 画，选中与否都稳。
     """
 
+    # 弱引用登记所有实例：主题切换时刷新未勾选行的灰字（QSS 管不到 item 的
+    # ForegroundRole），窗口销毁后自动清掉。
+    _instances = weakref.WeakSet()
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.overlay = HoverOutline()
+        self._row_enabled_check = None
+        ParamTable._instances.add(self)
+
+    def refresh_row_colors(self):
+        """按宿主提供的启用判断重刷整表字色（主题切换时也会调用）。"""
+        try:
+            refresh_enabled_row_colors(self)
+        except RuntimeError:
+            pass
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -556,3 +602,12 @@ def refresh_outline_for_selection(table, outline, is_editable):
     else:
         outline.show_at(rect)
     table.viewport().update()
+
+
+def _refresh_all_row_colors():
+    """主题切换后，把所有登记表格里的停用行灰字换成当前主题色。"""
+    for table in list(ParamTable._instances):
+        table.refresh_row_colors()
+
+
+theme.add_reapply_hook(_refresh_all_row_colors)

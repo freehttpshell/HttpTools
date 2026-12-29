@@ -183,11 +183,22 @@ class EnvironmentManagerWindow(QMainWindow):
         rl.addLayout(right_head)
 
         form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        # macOS 下 QFormLayout 默认 FieldsStayAtSizeHint / WrapLongRows，
+        # 输入框只占 sizeHint 宽、标签列被拉宽，看起来就像「默认请求地址」
+        # 和输入框都居中且没铺满。显式固定为与 Windows 一致的布局：
+        # 同行、标签居左、输入框自动填满整行。
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFormAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
         self.base_url_edit = QLineEdit()
         self.base_url_edit.setObjectName("envBaseUrl")
+        self.base_url_edit.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.base_url_edit.setPlaceholderText(
             "例如 http://localhost:8080 或 https://api.example.com")
         form.addRow("默认请求地址", self.base_url_edit)

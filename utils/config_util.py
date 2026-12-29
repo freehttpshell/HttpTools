@@ -34,8 +34,10 @@ DEFAULTS = {
     "theme_mode": "system",
     # 全局 Header / 全局 Cookie 是否启用。关掉的话发送时不加这些内容，
     # 但**已维护的数据保留** —— 用户只是暂时不想用，不是要删掉。
-    "global_header_enabled": False,
+    "global_header_enabled": True,          # 全局 Header 默认启用
     "global_cookie_enabled": False,
+    # 默认全局 Header 是否已灌过（一次性标记，灌完后用户可自由增删改）
+    "default_global_headers_seeded": False,
     # 当前选中的环境 id（0 = 选择环境 / 不使用环境）
     "active_environment_id": 0,
     # 请求方法的字体颜色，只覆盖这里写了的方法，其余走

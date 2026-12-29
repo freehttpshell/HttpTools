@@ -30,8 +30,9 @@ from PySide6.QtWidgets import (
 
 from utils.icon_util import get_icon
 from views.table_style import (
-    HeaderCheckBox, ParamTable, apply_table_qss, install_required_check,
-    recenter_required_checks, refresh_outline_for_selection,
+    HeaderCheckBox, ParamTable, apply_row_enabled_color, apply_table_qss,
+    install_required_check, recenter_required_checks,
+    refresh_enabled_row_colors, refresh_outline_for_selection,
     remove_required_check, update_hover_outline,
 )
 
@@ -206,6 +207,9 @@ class KeyValueTable(QWidget):
         # 表头不放文字，位置整个让给它；创建后立刻摆正一次
         # （此时列宽已定，不依赖后面才来的 Paint 事件）。
         if with_enable:
+            # 行首启用框决定整行字色：未勾选的行变灰，勾选恢复默认。
+            # 回调交给 ParamTable，主题切换时也能按当前主题重刷灰字。
+            self.table._row_enabled_check = self._is_enabled
             self._header_box = HeaderCheckBox(
                 hh, self.COL_ENABLE)
             self._header_box.setToolTip(
@@ -363,6 +367,7 @@ class KeyValueTable(QWidget):
         # 行数变了：勾选框整列重新绑定行号、轮廓按新选中格重算
         self._recenter_checks()
         self._refresh_outline()
+        self._refresh_row_colors()
         self._sync_header_state()
 
     def data(self):
@@ -452,6 +457,8 @@ class KeyValueTable(QWidget):
                                    on_change=self._on_row_toggled)
         if self.with_actions:
             self.table.setCellWidget(r, self.COL_ACTION, self._action_cell())
+        if self.with_enable:
+            apply_row_enabled_color(self.table, r, self._is_enabled(r))
         return r
 
     def _action_cell(self):
@@ -529,6 +536,7 @@ class KeyValueTable(QWidget):
             # 悬停轮廓同理：矩形还挂在删除前的位置，看着像文本框残影。
             self._recenter_checks()
             self._refresh_outline()
+            self._refresh_row_colors()
         finally:
             self._loading = False
         self._sync_header_state()
@@ -542,6 +550,10 @@ class KeyValueTable(QWidget):
         """
         refresh_outline_for_selection(self.table, self._outline,
                                       self._is_editable_cell)
+
+    def _refresh_row_colors(self):
+        """按每行启用勾选状态刷新字色（未勾选变灰，勾选恢复默认）。"""
+        refresh_enabled_row_colors(self.table)
 
     def _ensure_trailing_blank(self):
         """自增空行的表：保证最后一行是空行（没有就补一个）。
@@ -575,6 +587,8 @@ class KeyValueTable(QWidget):
                 box.blockSignals(True)
                 box.setChecked(default)
                 box.blockSignals(False)
+        if self.with_enable:
+            apply_row_enabled_color(self.table, r, self._is_enabled(r))
 
     def add_row(self):
         """加一行并让用户直接输入 Key。
@@ -612,6 +626,7 @@ class KeyValueTable(QWidget):
         self._loading = False
         self._recenter_checks()
         self._refresh_outline()
+        self._refresh_row_colors()
         self._sync_header_state()
         self.changed.emit()
 
@@ -632,6 +647,8 @@ class KeyValueTable(QWidget):
         return self.with_enable and self._check_state(row, self.COL_ENABLE)
 
     def _on_row_toggled(self, *_):
+        # 不管 _loading 都刷字色：全选、清空、删行时的批量勾选也要同步
+        self._refresh_row_colors()
         if not self._loading:
             self._sync_header_state()
             self.changed.emit()
@@ -651,6 +668,7 @@ class KeyValueTable(QWidget):
                     box.setChecked(checked)
         finally:
             self._loading = False
+        self._refresh_row_colors()
         self.changed.emit()
 
     def _sync_header_state(self):

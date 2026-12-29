@@ -109,6 +109,17 @@ SCHEMA = [
 GLOBAL_HEADER = "header"
 GLOBAL_COOKIE = "cookie"
 
+# 首次初始化时默认写入的全局 Header（顺序即界面展示顺序）
+DEFAULT_GLOBAL_HEADERS = [
+    ("Accept", "*/*"),
+    ("Accept-Encoding", "gzip, deflate, br"),
+    ("Cache-control", "no-cache"),
+    ("Connection", "keep-alive"),
+    ("User-Agent", "HttpTools"),
+]
+# AppConfig 里的一次性初始化标记：灌过后用户可自由增删改，重启不再补回
+DEFAULT_GLOBAL_HEADER_SEEDED_KEY = "default_global_headers_seeded"
+
 REQUEST_FIELDS = (
     "name", "method", "url", "query_params", "headers", "cookies",
     "body_type",
@@ -659,6 +670,54 @@ def save_global_items(kind, rows):
              0 if row.get("enabled") is False else 1,
              row.get("desc") or "", i, now, now))
     db.commit()
+
+
+def seed_default_global_headers():
+    """首次启动时灌入默认全局 Header（只执行一次，不覆盖用户数据）。
+
+    规则：
+    - 用 ``AppConfig.default_global_headers_seeded`` 做一次性标记，
+      灌过之后用户删掉某条默认项、或清空整表，重启都不会再补回来；
+    - 默认 5 条按固定顺序排在最前，用户已配的同名项（忽略大小写）
+      保留原来的值与启用状态，不覆盖；
+    - 用户自定义的其它 Header 跟在默认项后面，顺序不变。
+    """
+    from utils.config_util import AppConfig
+    if AppConfig.get(DEFAULT_GLOBAL_HEADER_SEEDED_KEY):
+        return False
+
+    existing = []
+    for r in list_global_items(GLOBAL_HEADER):
+        name = (r.get("Name") or "").strip()
+        if not name:
+            continue
+        existing.append({
+            "key": name,
+            "value": r.get("Value") or "",
+            "enabled": bool(r.get("Enabled", 1)),
+            "desc": r.get("Desc") or "",
+        })
+    existing_lower = {row["key"].lower() for row in existing}
+    default_lower = {name.lower() for name, _ in DEFAULT_GLOBAL_HEADERS}
+
+    merged = []
+    for name, value in DEFAULT_GLOBAL_HEADERS:
+        hit = next((row for row in existing
+                    if row["key"].lower() == name.lower()), None)
+        if hit is not None:
+            merged.append(hit)
+        else:
+            merged.append({"key": name, "value": value,
+                           "enabled": True, "desc": ""})
+    for row in existing:
+        if row["key"].lower() not in default_lower:
+            merged.append(row)
+
+    changed = merged != existing
+    if changed:
+        save_global_items(GLOBAL_HEADER, merged)
+    AppConfig.set(DEFAULT_GLOBAL_HEADER_SEEDED_KEY, True)
+    return changed
 
 
 def add_global_item(kind, name, value="", enabled=True, desc=""):

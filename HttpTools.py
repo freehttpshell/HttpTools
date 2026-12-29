@@ -183,6 +183,7 @@ def main():
 
 
     from utils.config_util import config_config  # noqa: F401  触发配置加载
+    repo.seed_default_global_headers()
 
     win = MainWindow()
     window_holder["win"] = win          # 唤起通道从这里取窗口

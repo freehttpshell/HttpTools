@@ -1,2 +1,2 @@
 # APP 版本号
-APP_VERSION = "2026.3.0"
+APP_VERSION = "2026.3.1"
